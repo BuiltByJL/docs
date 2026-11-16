@@ -1,0 +1,164 @@
+---
+title: Per-deployment autoscaling overrides
+sidebarTitle: Agent Server autoscaling overrides
+description: Opt-in control plane flag and per-deployment CPU targets, CPU scaling toggles, optional CPU limits, and HPA behavior for self-hosted Agent Server hosting.
+---
+
+Self-hosted installs with [Agent Server hosting](/langsmith/enable-self-hosted-agent-server) can let workspace users tune **per-deployment** autoscaling for the Agent Server **API server** and **queue** from the deployment container spec UI (or API). When customization is off, the langgraph-operator defaults apply unchanged.
+
+<Note>
+This feature is **opt-in**, **self-hosted only**, and separate from **`uncappedResourcesEnabled`**, which only raises CPU/memory size caps on the resource form—not autoscaling behavior.
+</Note>
+
+<Tip>
+With overrides **off**, the operator still uses its built-in CPU target (50% of the CPU limit by default). See [Data plane autoscaling](/langsmith/data-plane#autoscaling). When overrides are **on**, the fields below replace those defaults.
+</Tip>
+
+## Requirements
+
+| Component | Minimum |
+|-----------|---------|
+| Helm chart `langsmith` | **`0.18.0-rc.43`** or later |
+| Chart `langgraph-dataplane` (split data plane) | **`0.2.27`** or later |
+| Operator image | **`0.1.64`** or later (default in the charts above) |
+| Application images | Ship with chart `appVersion` (for example, `0.18.14rc1`) |
+
+Older self-hosted tracks (for example **`v17-stable`**) do not include this stack unless you upgrade to this chart line.
+
+Prerequisites:
+
+- `config.deployment.enabled: true`
+- Operator installed with CRDs applied (`operator.enabled`, `operator.createCRDs` per your install)
+- KEDA or HPA autoscaling as already required for LangGraph deployments
+
+For deployment-level sizing patterns, see [Configure Agent Server for scale](/langsmith/agent-server-scale).
+
+## Enable the feature
+
+Default is **off**. Set on the **control plane** Helm release only:
+
+```yaml
+config:
+  deployment:
+    enabled: true
+    scalingOverridesEnabled: true
+```
+
+This sets `ENABLE_LGP_SCALING_OVERRIDES=true` on host-backend, platform-backend, and other pods that share `langsmith.commonEnv`. The UI reads **`GET /api/v1/info`** → `instance_flags.lgp_scaling_overrides_enabled` (true only when the env var is on, the instance is self-hosted, and the serving instance is not a split-plane data plane).
+
+### Recommended upgrade order
+
+<Steps>
+  <Step title="Upgrade charts with the flag off">
+    Upgrade to a chart that ships operator **0.1.64** or later, updated LangGraph CRDs, and application images. Keep **`scalingOverridesEnabled: false`**.
+  </Step>
+  <Step title="Wait for rollouts">
+    Wait for CRD, operator, host-backend, and frontend rollouts to finish.
+  </Step>
+  <Step title="Enable overrides">
+    Set **`scalingOverridesEnabled: true`** and upgrade again.
+  </Step>
+</Steps>
+
+If the CRD or operator lags the API, new fields may be stripped from the LangGraph custom resource or ignored until versions align.
+
+### Disable the feature
+
+Set `scalingOverridesEnabled: false` again. The UI hides the controls and the API rejects any request that sets a **non-null** override field.
+
+Deployments that already store overrides in their resource spec **keep those values** (and the operator may keep applying them) until you deploy a revision whose `resource_spec` clears them:
+
+- While the flag is still **on**: turn off **Customize autoscaling** in the UI before save, or send the same all-`null` override bundle through the API.
+- After the flag is **off**: use the [control plane API](/langsmith/api-ref-control-plane) to `PATCH` the deployment with a full `resource_spec` that sets every scaling override field to `null` (other fields such as `cpu`, `memory_mb`, and scale bounds must still be included on the object the API expects).
+
+You cannot clear overrides through the UI once the flag is off.
+
+### Split control plane / data plane
+
+- Upgrade **both** `langsmith` (control plane) and `langgraph-dataplane` (**0.2.27** or later) so the operator CRD and image match.
+- **Only the control plane** needs `scalingOverridesEnabled: true` for the UI and API gate. The data-plane listener has no such flag.
+- The data-plane **listener** applies stored `resource_spec` when it creates the LangGraph custom resource. Keep the listener on the same application release line as the control plane. If the listener is older, it may drop or reject override fields—see [Listener version requirements](/langsmith/self-hosted-platform-features#listener-version-requirements).
+
+## Use the UI
+
+On **New deployment** / **New revision** (self-hosted, feature on):
+
+1. Open container resources.
+2. Turn on **Customize autoscaling**.
+3. Configure **API server** and **Queue** tabs.
+
+When customization is on, the form must be **complete** before submit: all eight override fields are sent together, or none (operator defaults).
+
+### Field reference
+
+| Field | Meaning |
+|-------|---------|
+| `cpu_scaling_enabled` / `queue_cpu_scaling_enabled` | If **false**, CPU-based scaling is disabled for that component; replica count is held within min/max scale (queue can still scale on depth when CPU scaling is off). |
+| `cpu_target_percent` / `queue_cpu_target_percent` | Required when the matching `*_scaling_enabled` is **true**. Integer **1–100**. Percent of **CPU limit** when a limit is set; percent of **CPU request** when there is no limit. |
+| `cpu_limit_enabled` / `queue_cpu_limit_enabled` | If **false**, the operator omits `limits.cpu` for that container. CPU target then applies to the request. |
+| `autoscaling_behavior` / `queue_autoscaling_behavior` | Full HPA behavior for scale-up and scale-down (stabilization window, select policy, policies). Both directions required when overrides are on. |
+
+Queue fields are independent; they do not inherit API server values in the API. Set both sides explicitly.
+
+Validation highlights:
+
+- Policy `value`: 1–1000; `period_seconds`: 1–1800; stabilization window: 0–3600 seconds
+- `cpu_limit` must be unset when `cpu_limit_enabled` is false
+
+## API semantics
+
+- Any request that sets **one** scaling override field to a non-null value must set **all eight** (with the conditional rules above), or the API returns **400** with missing or invalid fields listed.
+- With the feature **off**, any **non-null** override field returns **400** (`Scaling overrides (...) are not enabled on this control plane`).
+- Turning **Customize autoscaling** off on a new revision (flag on) clears override fields from the payload so the operator receives defaults again.
+
+## Cluster and Terraform caveats
+
+Reference GCP/Azure Terraform bootstraps are **not** guaranteed to support every override without policy changes:
+
+| Constraint | Impact |
+|------------|--------|
+| **ResourceQuota** requiring `limits.cpu` | Disabling the CPU **limit** can block new pods (`must specify limits.cpu`). Rollouts may stall with revisions stuck in Deploying/Queued. |
+| **LimitRange** default CPU limit (Azure reference) | “No CPU limit” may not yield an unlimited container; a default limit may still apply. |
+| **NetworkPolicy** without **`keda`** namespace | Queue autoscaling via KEDA PostgreSQL metrics may fail (ScaledObject not Ready) if KEDA cannot reach the deployment database on port 5432. CPU targets for the API server may still work. |
+
+Plan namespace quota, limit ranges, and network policy before advising users to disable CPU limits or rely on queue CPU overrides.
+
+## Troubleshooting
+
+| Symptom | Likely cause |
+|---------|----------------|
+| No autoscaling controls in UI | `scalingOverridesEnabled` false, not self-hosted, or data-plane `/info`; wait for `/info` to load before opening the revision modal. |
+| 400 on save | Feature off, incomplete override set, or invalid combination (for example, target set while CPU scaling off). |
+| Overrides saved but no effect | Operator older than **0.1.64**, stale CRD, or control plane vs data-plane listener on mismatched application versions. |
+| Revision never finishes after “no CPU limit” | Admission denied by quota—check cluster events for the deployment pods. |
+| Queue scaling odd / ScaledObject not Ready | KEDA connectivity to Postgres; network policy. |
+
+## Verify
+
+```bash
+# Find the host-backend Deployment (name is usually <helm-release>-langsmith-host-backend)
+kubectl get deploy -n <ns> | grep host-backend
+
+# Feature env on control plane
+kubectl exec -n <ns> deploy/<helm-release>-langsmith-host-backend -- printenv ENABLE_LGP_SCALING_OVERRIDES
+
+# Flag the UI reads (/api/v1/info is unauthenticated unless your install sets FF_INFO_ENDPOINT_AUTH_REQUIRED)
+curl -sS https://<host>/api/v1/info | jq '.instance_flags.lgp_scaling_overrides_enabled'
+```
+
+## Related
+
+- [Enable Agent Server hosting](/langsmith/enable-self-hosted-agent-server)
+- [Configure Agent Server for scale](/langsmith/agent-server-scale)
+- [Full platform deployment](/langsmith/deploy-self-hosted-full-platform)
+
+---
+
+<div className="source-links">
+<Callout icon="terminal-2">
+    [Connect these docs](/use-these-docs) to your agent of choice via MCP for real-time answers.
+</Callout>
+<Callout icon="edit">
+    [Edit this page on GitHub](https://github.com/langchain-ai/docs/edit/main/src/langsmith/self-hosted-lgp-scaling-overrides.mdx) or [file an issue](https://github.com/langchain-ai/docs/issues/new/choose).
+</Callout>
+</div>
