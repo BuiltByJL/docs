@@ -1,20 +1,28 @@
 ---
 title: BYOC operations
 sidebarTitle: Operations
-description: How LangChain upgrades, patches, and maintains a LangSmith BYOC data plane, and when maintenance requires a scheduled window.
+description: How LangChain operates a LangSmith BYOC data plane, which operations you manage in your own AWS account, and how break-glass access works.
 icon: "tool"
 ---
 
 LangChain operates your data plane after provisioning, including upgrades, scaling, monitoring, and security patching. Most maintenance is non-disruptive and requires no action from you.
 
-## Autoscaling
+Operations fall into three groups:
+
+- **[LangChain-managed operations](#langchain-managed-operations)**: Scaling, upgrades, and maintenance that LangChain performs for you.
+- **[Customer-managed operations](#customer-managed-operations)**: Observability, cross-account access, and auditing that you configure in your own AWS account.
+- **[Break-glass access](#break-glass-access)**: Temporary access that you grant to a LangChain engineer when troubleshooting requires it.
+
+## LangChain-managed operations
+
+### Autoscaling
 
 LangChain scales your data plane as load changes, so you do not need to size or tune it:
 
 - **Stateless LangSmith services**: Scaled horizontally by a horizontal pod autoscaler, with Karpenter provisioning and removing node capacity as pod demand changes.
 - **Databases**: LangChain sizes and scales RDS and ElastiCache.
 
-## High availability
+### High availability
 
 Data planes are provisioned for high availability by default. The deployment spans multiple availability zones in your region, and RDS and ElastiCache run Multi-AZ with automatic failover.
 
@@ -22,11 +30,11 @@ Data planes are provisioned for high availability by default. The deployment spa
 To run a data plane without high availability, contact the LangChain team.
 </Note>
 
-## Instance sizes
+### Instance sizes
 
 Data planes are provisioned with default instance sizes for the databases and node groups. To run a data plane on smaller instances, contact the LangChain team.
 
-## LangSmith upgrades
+### LangSmith upgrades
 
 LangChain upgrades the LangSmith version in your data plane daily. Upgrades are rolling, replica-by-replica, so there is no whole-service downtime.
 
@@ -35,11 +43,11 @@ Two mechanisms keep upgrades free of downtime:
 - **Horizontal pod autoscaling**: LangSmith services run multiple replicas, sized by a horizontal pod autoscaler, so pods are replaced a few at a time while the remaining replicas continue serving traffic.
 - **Pod disruption budgets**: A pod disruption budget caps how many replicas of a service can be unavailable at once, so neither a rolling update nor a node drain takes a service below the capacity it needs to stay available.
 
-## Supporting service upgrades
+### Supporting service upgrades
 
 Background services such as Istio and KEDA are upgraded on a regular cadence. Data planes that still run ClickHouse also receive ClickHouse operator upgrades. These upgrades are non-intrusive, and no service interruption is expected.
 
-## Kubernetes cluster upgrades
+### Kubernetes cluster upgrades
 
 The EKS cluster that hosts your data plane requires periodic upgrades to maintain security, compatibility, and access to new features. LangChain performs these upgrades proactively, ahead of AWS end-of-support dates, and coordinates the window with you.
 
@@ -48,71 +56,89 @@ Cluster upgrades fall into two types:
 - **Control plane upgrades**: Cover the Kubernetes API server and the components AWS manages alongside it. These are transparent to your workloads and do not restart pods.
 - **Node group upgrades**: Roll nodes one by one with make-before-break semantics. New nodes are provisioned on the updated version, pods move onto them, and the old nodes are terminated once migration completes. Pod disruption budgets apply to the drain, so each service stays available, though you might see brief connection resets as individual pods restart. No data is lost.
 
-## Maintenance windows
+### Maintenance windows
 
 Any maintenance or upgrade that could cause downtime, such as a restart of RDS or ElastiCache, happens in a scheduled maintenance window that LangChain coordinates with you in advance.
 
-## Observability
+## Customer-managed operations
+
+### Observability
 
 You can deploy observability tooling into the cluster, such as a Datadog agent or an OpenTelemetry collector, and your own security monitoring agents, as long as they do not interfere with LangSmith workloads.
 
 LangSmith services emit logs, metrics, and traces the same way they do on self-hosted, so the same configuration applies. See [Export LangSmith telemetry to your observability backend](/langsmith/export-backend).
 
-## Troubleshooting
+### Cross-account access
 
-The LangChain team has no standing access to your data, and can only manage the infrastructure of your data plane. When troubleshooting requires access to data, there are two paths:
+A private BYOC data plane exposes its load balancer inside your data plane VPC. Applications in a different AWS account cannot reach it without an explicit cross-account network path.
 
-- **You run the query**: You run the query yourself, and validate and sanitize the output before sharing it with LangChain.
-- **Break-glass access**: You grant a specific LangChain engineer temporary access to perform the operation. You can revoke that access at any time.
+Any private network path between the consumer network and the data plane VPC works. LangChain does not require a specific method. Common options include:
 
-### Break-glass access
-
-Break-glass access uses the `LangSmithBYOCBreakGlass` IAM role that the [`langsmith-byoc-role` Terraform module](https://github.com/langchain-ai/terraform/tree/main/modules/byoc/aws/langsmith-byoc-role) creates in your account. The role's trust policy defaults to `Effect: Deny`. When a LangChain engineer requires access, they provide their AWS IAM Identity Center user ID and their LangChain email address to you.
-
-To grant access, set the following inputs in your `langsmith-byoc-role` module and apply:
-
-```hcl
-allow_break_glass_access = true
-
-break_glass_identitystore_user_ids = [
-  "<langchain-identity-store-user-id>",
-]
-
-break_glass_source_identities = [
-  "<langchain-engineer-email>",
-]
-```
-
-The Identity Store user ID ensures that only the specified engineer's credentials can assume the role. The source identity email improves readability in CloudTrail audit records.
-
-The `LangSmithBYOCBreakGlass` role carries only `eks:DescribeCluster` permission at the IAM layer. Kubernetes-level access is controlled separately through EKS access entries that you create for the break-glass role in each target cluster and region. Three access levels are available:
-
-| Level | EKS access policy or group | Use |
-| ----- | ------------------------- | --- |
-| Read-only | `AmazonEKSAdminViewPolicy` | Inspect cluster state without making changes |
-| Cluster management | `langsmith-cluster-management` Kubernetes group | Manage LangSmith workloads during an incident |
-| Full cluster admin | `AmazonEKSClusterAdminPolicy` | Last resort for critical incidents |
-
-Create the access entry for the break-glass role ARN and assign the policy or group for the chosen level before the engineer begins. Remove the entry when the session ends. Activity appears in CloudTrail and in the EKS audit log in CloudWatch in your account.
-
-To revoke access:
-
-1. Delete the EKS access entry for the break-glass role ARN in each cluster where it was created.
-2. Revoke any active IAM role sessions for the `LangSmithBYOCBreakGlass` role in the AWS console under **IAM > Roles > Revoke active sessions**. Active sessions last until they expire, so revoking them closes access immediately rather than waiting for the token TTL.
-3. Set `allow_break_glass_access = false`, remove the Identity Store user IDs and source identities, and apply:
-
-```hcl
-allow_break_glass_access = false
-
-break_glass_identitystore_user_ids = []
-break_glass_source_identities      = []
-```
+- **AWS PrivateLink**: Creates an interface endpoint in each consumer VPC without routing between CIDR ranges, so it works even when IP ranges overlap.
+- **VPC peering**: Routes traffic directly between two VPCs. Requires non-overlapping CIDR ranges.
+- **Transit gateway**: Routes traffic between many VPCs through a shared hub, without a full mesh of peering connections. Requires non-overlapping CIDR ranges.
+- **VPN**: Connects networks outside the data plane VPC, such as an on-premises network, over an encrypted tunnel. Requires non-overlapping CIDR ranges.
 
 <Note>
-If break-glass access is needed, the LangChain team reaches out with the engineer's Identity Store user ID and email address. You retain full control and can revoke at any time.
+LangChain provisions [two PrivateLink connections](/langsmith/byoc-architecture-aws#connectivity) that carry traffic between the LangChain control plane and your data plane. There is no LangChain-managed endpoint service or network path for application traffic from your own networks. You create and manage that path yourself.
 </Note>
 
-## Auditing
+The steps below apply whether LangChain creates the VPC or you supply your own. You can add your own resources, such as a VPC endpoint service, in either case. To manage the VPC itself (its subnets, routing, gateways, and endpoints), use [Bring your own VPC on AWS](/langsmith/byoc-byovpc-aws) instead.
+
+#### Allow consumer source ranges
+
+If you [restrict the load balancer's source IP ranges](/langsmith/byoc-onboarding-aws#create-the-data-plane), add the CIDR range of each consumer network to that list. A private load balancer always allows the data plane VPC CIDR, but not consumer ranges. Without them, the load balancer drops consumer traffic.
+
+This applies to every option, including PrivateLink. The load balancer evaluates PrivateLink traffic against the private IP address of the client, not the address of the interface endpoint.
+
+#### Connect with AWS PrivateLink
+
+To create the endpoint service in the data plane account:
+
+1. Identify the Network Load Balancer (NLB) for the data plane ingress. Find it in the AWS EC2 console under **Load Balancers** in your data plane account and region. Its name ends in `-sm-istio`.
+2. Create a **VPC endpoint service** backed by that NLB. Set acceptance mode to **auto** or **manual** depending on your security policy.
+3. Add each consumer AWS account as a **principal** allowed to create an interface endpoint for the service.
+4. Note the endpoint service name (for example, `com.amazonaws.vpce.us-east-1.vpce-svc-xxxxxxxxxxxxxxxxx`).
+
+<Warning>
+Do not modify the NLB itself. LangSmith reconciles the data plane on a regular cadence and reverts manual changes to managed resources. If the ingress mode or subnets change, LangChain coordinates any NLB updates with you.
+</Warning>
+
+To connect each consumer account:
+
+1. Create a **VPC interface endpoint** for the endpoint service name from the previous step, in the VPC where your application runs.
+2. Find the data plane hostname in the API URL shown under **Settings > Data Planes**.
+3. Create a **private Route 53 hosted zone** for that hostname, associated with the consumer VPC.
+4. Add an alias or CNAME record in that hosted zone pointing the hostname to the interface endpoint's DNS name.
+
+Routing the hostname through Route 53 ensures that the TLS certificate served by the data plane still matches the hostname and that certificate validation succeeds.
+
+Your applications use the standard data plane API URL without any change. DNS resolves it to the interface endpoint in the consumer VPC.
+
+#### Connect with VPC peering, a transit gateway, or a VPN
+
+Peering, transit gateways, and VPNs route traffic between networks. Set up the route, then configure DNS for each consumer network.
+
+To peer a consumer VPC with the data plane VPC:
+
+1. In the data plane account, create a peering connection request from the data plane VPC to the consumer VPC.
+2. In the consumer account, accept the request.
+3. Add routes in both VPCs so traffic to each other's CIDR range traverses the peering connection.
+4. Update any network ACLs or security groups that need to allow the peered ranges.
+
+To use a transit gateway, attach both VPCs to a shared transit gateway and configure route tables so each VPC can reach the other.
+
+To use a VPN, attach the VPN to the data plane VPC, or to a transit gateway attached to it, and add routes so the consumer network can reach the data plane VPC CIDR range.
+
+These options route traffic, but they do not carry DNS. The data plane hostname resolves only inside the data plane VPC. To configure DNS in each consumer VPC:
+
+1. Create a private Route 53 hosted zone for the data plane hostname.
+2. Associate the hosted zone with the consumer VPC.
+3. Add an alias or CNAME record that points the hostname to the data plane load balancer's DNS name.
+
+For a consumer network outside AWS, forward DNS queries for the data plane hostname to a Route 53 Resolver inbound endpoint in the data plane VPC.
+
+### Auditing
 
 - **LangSmith audit logs**: Operations on data plane resources are recorded in the data plane and accessible at your data plane endpoint. Control plane actions, such as creating a user, are audited in the control plane. For how to access both, see [Audit logs](/langsmith/audit-logs).
 - **EKS audit logs**: Sent to CloudWatch in your account, so you can monitor the commands that were run.
@@ -120,7 +146,138 @@ If break-glass access is needed, the LangChain team reaches out with the enginee
 
 Setting up alerts on those logs is your responsibility.
 
+## Break-glass access
+
+The LangChain team has no standing access to your data, and can only manage the infrastructure of your data plane. When troubleshooting requires access to data, there are two paths:
+
+- **You run the query**: You run the query yourself, and validate and sanitize the output before sharing it with LangChain.
+- **Break-glass access**: You grant a specific LangChain engineer temporary access to perform the operation. You can revoke that access at any time.
+
+### Grant access
+
+Break-glass access uses the `LangSmithBYOCBreakGlass` IAM role that the [`langsmith-byoc-role` Terraform module](https://github.com/langchain-ai/terraform/tree/main/modules/byoc/aws/langsmith-byoc-role) creates in your account. The role's trust policy defaults to `Effect: Deny`.
+
+The role carries only `eks:DescribeCluster` permission at the IAM layer. Kubernetes-level access is controlled separately through EKS access entries that you create for the break-glass role in each target cluster and region. Three access levels are available:
+
+| Level | EKS access policy or group | Use |
+| ----- | ------------------------- | --- |
+| Read-only | `AmazonEKSAdminViewPolicy` | Inspect cluster state without making changes |
+| Cluster management | `langsmith-cluster-management` Kubernetes group | Manage LangSmith workloads during an incident |
+| Full cluster admin | `AmazonEKSClusterAdminPolicy` | Last resort for critical incidents |
+
+When a LangChain engineer requires access, they send you:
+
+- Their AWS IAM Identity Center user ID.
+- Their LangChain email address.
+- The requested access level.
+- The target cluster name and AWS region.
+
+To grant access:
+
+1. Set the following inputs in your `langsmith-byoc-role` module and apply:
+
+    ```hcl
+    allow_break_glass_access = true
+
+    break_glass_identitystore_user_ids = [
+      "<langchain-identity-store-user-id>",
+    ]
+
+    break_glass_source_identities = [
+      "<langchain-engineer-email>",
+    ]
+    ```
+
+    The Identity Store user ID ensures that only the specified engineer's credentials can assume the role. The source identity email improves readability in CloudTrail audit records.
+
+1. Share the module's `break_glass_role_arn` output with the LangChain engineer.
+
+1. Set the values for the target cluster:
+
+    ```bash
+    export ROLE_ARN="arn:aws:iam::<customer-account-id>:role/LangSmithBYOCBreakGlass"
+    export CLUSTER="<deployment>-smith-eks"
+    export REGION="<cluster-region>"
+    ```
+
+1. Create the EKS access entry for the requested access level. Create only one access entry per principal per cluster.
+
+    <CodeGroup>
+
+    ```bash Read-only
+    aws eks create-access-entry \
+      --region "$REGION" \
+      --cluster-name "$CLUSTER" \
+      --principal-arn "$ROLE_ARN" \
+      --type STANDARD
+
+    aws eks associate-access-policy \
+      --region "$REGION" \
+      --cluster-name "$CLUSTER" \
+      --principal-arn "$ROLE_ARN" \
+      --policy-arn arn:aws:eks::aws:cluster-access-policy/AmazonEKSAdminViewPolicy \
+      --access-scope type=cluster
+    ```
+
+    ```bash Cluster management
+    aws eks create-access-entry \
+      --region "$REGION" \
+      --cluster-name "$CLUSTER" \
+      --principal-arn "$ROLE_ARN" \
+      --type STANDARD \
+      --kubernetes-groups langsmith-cluster-management
+    ```
+
+    ```bash Full cluster admin
+    aws eks create-access-entry \
+      --region "$REGION" \
+      --cluster-name "$CLUSTER" \
+      --principal-arn "$ROLE_ARN" \
+      --type STANDARD
+
+    aws eks associate-access-policy \
+      --region "$REGION" \
+      --cluster-name "$CLUSTER" \
+      --principal-arn "$ROLE_ARN" \
+      --policy-arn arn:aws:eks::aws:cluster-access-policy/AmazonEKSClusterAdminPolicy \
+      --access-scope type=cluster
+    ```
+
+    </CodeGroup>
+
+Grant the lowest level that fits the problem. Activity appears in CloudTrail and in the EKS audit log in CloudWatch in your account.
+
+### Revoke access
+
+Revoke access as soon as the engineer no longer needs it. Follow the steps in order: disabling trust first prevents the engineer from starting a new session after you revoke the active ones.
+
+To revoke access:
+
+1. Set `allow_break_glass_access = false`, remove the Identity Store user IDs and source identities, and apply:
+
+    ```hcl
+    allow_break_glass_access = false
+
+    break_glass_identitystore_user_ids = []
+    break_glass_source_identities      = []
+    ```
+
+    This blocks new `sts:AssumeRole` calls into the `LangSmithBYOCBreakGlass` role.
+
+1. Delete the EKS access entry in each cluster where you created it:
+
+    ```bash
+    aws eks delete-access-entry \
+      --region "$REGION" \
+      --cluster-name "$CLUSTER" \
+      --principal-arn "$ROLE_ARN"
+    ```
+
+1. In the IAM console, go to **Roles** > **LangSmithBYOCBreakGlass** > **Revoke sessions**, then select **Revoke active sessions**. Existing sessions stay valid until they expire, so revoking them closes access immediately.
+
 ## See also
 
 - [BYOC architecture](/langsmith/byoc-architecture-aws)
+- [BYOC onboarding on AWS](/langsmith/byoc-onboarding-aws)
+- [Bring your own VPC on AWS](/langsmith/byoc-byovpc-aws)
 - [Using BYOC](/langsmith/byoc-usage)
