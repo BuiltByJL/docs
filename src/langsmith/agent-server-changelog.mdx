@@ -81,7 +81,7 @@ This minor line is still a release candidate. The last stable release is `0.18.1
 
 ## v0.18
 
-Latest version: `0.18.1`
+Latest version: `0.18.2`
 ### Changes
 
 #### New Features
@@ -167,8 +167,16 @@ Latest version: `0.18.1`
 - Updates Python certificate trust bundles.
 - Patches Agent Server networking and tracing dependencies.
 - Updates bundled dependencies to address security vulnerabilities.
+- Updates the compression library to address a denial-of-service vulnerability.
 
 <Accordion title="v0.18 releases">
+<Update label="2026-11-16" tags={["agent-server"]}>
+## v0.18.2
+
+### Security
+- Updates the compression library to address a denial-of-service vulnerability.
+
+</Update>
 <Update label="2026-11-16" tags={["agent-server"]}>
 ## v0.18.1
 
@@ -321,7 +329,7 @@ Latest version: `0.18.1`
 
 ## v0.17
 
-Latest version: `0.17.2`
+Latest version: `0.17.3`
 ### Changes
 
 #### New Features
@@ -368,11 +376,19 @@ Latest version: `0.17.2`
 - Store operations from graphs now reject namespace labels that are empty or contain `.`, as the HTTP store API does, so such a label can no longer read or change another namespace's items.
 - Updates Agent Server Go builds, Datadog initialization, uv, and telemetry certificate dependencies.
 - Updates bundled dependencies to address security vulnerabilities.
+- Updates the compression library to address a denial-of-service vulnerability.
 
 #### General Notes
 - Removes the built-in Python Postgres store; the Go store is now always used and `LANGGRAPH_STORE_BACKEND` is ignored. Custom stores and the in-memory runtime are unaffected.
 
 <Accordion title="v0.17 releases">
+<Update label="2026-11-16" tags={["agent-server"]}>
+## v0.17.3
+
+### Security
+- Updates the compression library to address a denial-of-service vulnerability.
+
+</Update>
 <Update label="2026-11-12" tags={["agent-server"]}>
 ## v0.17.2
 
@@ -499,7 +515,7 @@ Latest version: `0.17.2`
 
 ## v0.16
 
-Latest version: `0.16.11`
+Latest version: `0.16.12`
 ### Changes
 
 #### New Features
@@ -564,8 +580,16 @@ Latest version: `0.16.11`
 - Patches Agent Server networking and tracing dependencies.
 - Pins the optional OpenTelemetry tracer's certificate bundle.
 - Updates bundled dependencies to address security vulnerabilities.
+- Updates the compression library to address a denial-of-service vulnerability.
 
 <Accordion title="v0.16 releases">
+<Update label="2026-11-16" tags={["agent-server"]}>
+## v0.16.12
+
+### Security
+- Updates the compression library to address a denial-of-service vulnerability.
+
+</Update>
 <Update label="2026-11-12" tags={["agent-server"]}>
 ## v0.16.11
 
